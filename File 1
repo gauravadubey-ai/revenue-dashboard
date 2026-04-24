@@ -1,0 +1,189 @@
+import streamlit as st
+import pandas as pd
+import plotly.express as px
+import plotly.graph_objects as go
+
+st.set_page_config(page_title="Revenue Dashboard", page_icon="📊", layout="wide")
+st.title("📊 Revenue Dashboard Generator")
+st.markdown("Upload your Excel file and get instant revenue insights!")
+
+uploaded = st.file_uploader("📁 Upload Excel/CSV", type=["xlsx", "xls", "csv"])
+
+def auto_detect(df):
+    """Auto-detect column types without AI."""
+    mapping = {}
+    for col in df.columns:
+        col_lower = col.lower()
+        if any(x in col_lower for x in ['date', 'time', 'month', 'year']):
+            mapping['date'] = col
+        elif any(x in col_lower for x in ['revenue', 'sales', 'amount', 'price', 'total']):
+            mapping['revenue'] = col
+        elif any(x in col_lower for x in ['product', 'item', 'sku']):
+            mapping['product'] = col
+        elif any(x in col_lower for x in ['region', 'country', 'city', 'location']):
+            mapping['region'] = col
+    
+    # Fallback: first date column and first numeric column
+    if 'date' not in mapping:
+        for col in df.columns:
+            try:
+                pd.to_datetime(df[col])
+                mapping['date'] = col
+                break
+            except:
+                continue
+    if 'revenue' not in mapping:
+        numeric = df.select_dtypes(include='number').columns
+        if len(numeric) > 0:
+            mapping['revenue'] = numeric[0]
+    return mapping
+
+if uploaded:
+    try:
+        df = pd.read_csv(uploaded) if uploaded.name.endswith('.csv') else pd.read_excel(uploaded)
+        st.success(f"✅ Loaded {len(df)} rows × {len(df.columns)} columns")
+        
+        with st.expander("👀 Preview Data"):
+            st.dataframe(df.head(10))
+        
+        auto = auto_detect(df)
+        
+        # Let user confirm/change
+        st.subheader("🎯 Select Columns")
+        cols = ["(none)"] + list(df.columns)
+        c1, c2, c3, c4 = st.columns(4)
+        with c1:
+            date_col = st.selectbox("📅 Date", cols, 
+                index=cols.index(auto.get('date', '(none)')) if auto.get('date') in cols else 0)
+        with c2:
+            rev_col = st.selectbox("💰 Revenue", cols,
+                index=cols.index(auto.get('revenue', '(none)')) if auto.get('revenue') in cols else 0)
+        with c3:
+            prod_col = st.selectbox("📦 Product", cols,
+                index=cols.index(auto.get('product', '(none)')) if auto.get('product') in cols else 0)
+        with c4:
+            region_col = st.selectbox("🌍 Region", cols,
+                index=cols.index(auto.get('region', '(none)')) if auto.get('region') in cols else 0)
+        
+        date_col = None if date_col == "(none)" else date_col
+        rev_col = None if rev_col == "(none)" else rev_col
+        prod_col = None if prod_col == "(none)" else prod_col
+        region_col = None if region_col == "(none)" else region_col
+        
+        if not rev_col:
+            st.error("❌ Please select a Revenue column")
+            st.stop()
+        
+        # KPIs
+        st.markdown("---")
+        st.subheader("📌 Key Metrics")
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("💵 Total Revenue", f"${df[rev_col].sum():,.0f}")
+        k2.metric("📊 Average", f"${df[rev_col].mean():,.0f}")
+        k3.metric("🔝 Highest", f"${df[rev_col].max():,.0f}")
+        k4.metric("📝 Records", f"{len(df):,}")
+        
+        st.markdown("---")
+        st.subheader("📈 Dashboard")
+        
+        # Time-based charts
+        if date_col:
+            df[date_col] = pd.to_datetime(df[date_col], errors='coerce')
+            df_time = df.dropna(subset=[date_col])
+            
+            c1, c2 = st.columns(2)
+            with c1:
+                trend = df_time.groupby(date_col)[rev_col].sum().reset_index()
+                fig = px.line(trend, x=date_col, y=rev_col, 
+                             title="📈 Revenue Trend", markers=True)
+                st.plotly_chart(fig, use_container_width=True)
+            
+            with c2:
+                df_time['Month'] = df_time[date_col].dt.to_period('M').astype(str)
+                monthly = df_time.groupby('Month')[rev_col].sum().reset_index()
+                fig = px.bar(monthly, x='Month', y=rev_col, 
+                            title="📊 Monthly Revenue", color=rev_col,
+                            color_continuous_scale='Viridis')
+                st.plotly_chart(fig, use_container_width=True)
+            
+            c3, c4 = st.columns(2)
+            with c3:
+                df_sorted = df_time.sort_values(date_col).copy()
+                df_sorted['Cumulative'] = df_sorted[rev_col].cumsum()
+                fig = px.area(df_sorted, x=date_col, y='Cumulative',
+                             title="📉 Cumulative Revenue")
+                st.plotly_chart(fig, use_container_width=True)
+            
+            with c4:
+                monthly['Growth %'] = monthly[rev_col].pct_change() * 100
+                colors = ['green' if x >= 0 else 'red' for x in monthly['Growth %'].fillna(0)]
+                fig = go.Figure(go.Bar(x=monthly['Month'], y=monthly['Growth %'], 
+                                       marker_color=colors))
+                fig.update_layout(title="📊 Month-over-Month Growth %")
+                st.plotly_chart(fig, use_container_width=True)
+        
+        # Product & Region
+        if prod_col:
+            c5, c6 = st.columns(2)
+            with c5:
+                top = df.groupby(prod_col)[rev_col].sum().nlargest(10).reset_index()
+                fig = px.pie(top, names=prod_col, values=rev_col, 
+                            title="🥧 Top 10 Products", hole=0.4)
+                st.plotly_chart(fig, use_container_width=True)
+            with c6:
+                if region_col:
+                    reg = df.groupby(region_col)[rev_col].sum().reset_index().sort_values(rev_col)
+                    fig = px.bar(reg, x=rev_col, y=region_col, orientation='h',
+                                title="🌍 Revenue by Region", color=rev_col,
+                                color_continuous_scale='Blues')
+                    st.plotly_chart(fig, use_container_width=True)
+        
+        # Heatmap
+        if date_col and prod_col:
+            df_time['Month'] = df_time[date_col].dt.strftime('%Y-%m')
+            pivot = df_time.pivot_table(index=prod_col, columns='Month',
+                                        values=rev_col, aggfunc='sum', fill_value=0)
+            top_p = pivot.sum(axis=1).nlargest(10).index
+            pivot = pivot.loc[top_p]
+            fig = px.imshow(pivot, title="🔥 Revenue Heatmap (Product × Month)",
+                           color_continuous_scale='RdYlGn', aspect='auto')
+            st.plotly_chart(fig, use_container_width=True)
+        
+        # Simple insights (no AI needed)
+        st.markdown("---")
+        st.subheader("🔍 Auto-Generated Insights")
+        
+        insights = []
+        insights.append(f"💰 **Total revenue**: ${df[rev_col].sum():,.0f} across {len(df)} transactions")
+        insights.append(f"📊 **Average transaction**: ${df[rev_col].mean():,.0f}")
+        
+        if prod_col:
+            top_prod = df.groupby(prod_col)[rev_col].sum().idxmax()
+            top_val = df.groupby(prod_col)[rev_col].sum().max()
+            insights.append(f"🏆 **Top product**: {top_prod} (${top_val:,.0f})")
+        
+        if region_col:
+            top_reg = df.groupby(region_col)[rev_col].sum().idxmax()
+            insights.append(f"🌍 **Top region**: {top_reg}")
+        
+        if date_col:
+            best_month = monthly.loc[monthly[rev_col].idxmax(), 'Month']
+            insights.append(f"📅 **Best month**: {best_month}")
+            avg_growth = monthly['Growth %'].mean()
+            trend_emoji = "📈" if avg_growth > 0 else "📉"
+            insights.append(f"{trend_emoji} **Average monthly growth**: {avg_growth:.1f}%")
+        
+        for insight in insights:
+            st.markdown(f"- {insight}")
+        
+    except Exception as e:
+        st.error(f"Error: {str(e)}")
+else:
+    st.info("👆 Upload an Excel file to see your dashboard")
+    st.markdown("""
+    ### 📋 Expected columns:
+    - **Date** (required for trends)
+    - **Revenue/Sales/Amount** (required)
+    - **Product** (optional)
+    - **Region** (optional)
+    """)
